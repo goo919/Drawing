@@ -7,7 +7,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Jua&display=swap" rel="stylesheet">
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>window.mqtt||document.write('<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"><\/script>')</script>
 <style>
 /* Layout idea: a live arena broadcast. Fighting-game HUD on top, the canvas arena
    in the middle (crowd, lights, ring, boxers), and a ringside console below:
@@ -956,39 +957,71 @@ function toTitle(){
   $("overlay").hidden = true; showPanel("title");
 }
 
-/* ================= online duel (PeerJS) ================= */
-var PREFIX = "gugudan-boxing-v1-", Q_TIME = 15000;
-var peer = null, conn = null, pingIv = 0, handicap = 0, nick = "선수";
-var net = {role:null, code:"", open:false, oppName:"", status:"", lastSeen:0};
+/* ================= online duel (relay over secure WebSocket) ================= */
+// 두 기기가 직접 연결하지 않고 공개 중계 서버(MQTT) 두 곳을 거쳐 신호를 주고받는다.
+var TOPIC = "gugudan-boxing-v2/", Q_TIME = 15000;
+var BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt"];
+var mq = [], myId = Math.random().toString(36).slice(2,10)+Date.now().toString(36), seq = 0, seen = {}, seenN = 0;
+var pingIv = 0, helloIv = 0, joinTO = 0, handicap = 0, nick = "선수";
+var net = {role:null, code:"", topic:"", oppId:"", open:false, oppName:"", status:"", lastSeen:0};
+var rawSend = function(str){ for(var i=0;i<mq.length;i++){ try{ if(mq[i].connected) mq[i].publish(net.topic, str); }catch(e){} } };
 function cleanName(v){ v = String(v == null ? "" : v).replace(/[<>&]/g,"").trim().slice(0,6); return v || "친구"; }
 function num(v, lo, hi){ v = Math.round(+v); return isFinite(v) ? Math.max(lo, Math.min(hi, v)) : lo; }
-function netSend(o){ try{ if(conn && conn.open) conn.send(o); }catch(e){} }
+function mqUp(){ var n = 0; for(var i=0;i<mq.length;i++) if(mq[i].connected) n++; return n; }
+function mqInit(){
+  if(mq.length || !window.mqtt) return;
+  BROKERS.forEach(function(url, i){
+    try{
+      var c = window.mqtt.connect(url, {clientId:"ggb_"+myId+"_"+i, clean:true, keepalive:30, reconnectPeriod:2500, connectTimeout:8000});
+      c.on("connect", function(){ if(net.topic){ try{ c.subscribe(net.topic); }catch(e){} } renderLobby(); });
+      c.on("message", function(topic, payload){
+        if(topic !== net.topic) return;
+        var d; try{ d = JSON.parse(typeof payload === "string" ? payload : new TextDecoder().decode(payload)); }catch(e){ return; }
+        onRaw(d);
+      });
+      c.on("close", function(){ renderLobby(); });
+      c.on("error", function(){});
+      mq.push(c);
+    }catch(e){}
+  });
+}
+function setTopic(t){
+  mq.forEach(function(c){ try{ if(c.connected){ if(net.topic) c.unsubscribe(net.topic); if(t) c.subscribe(t); } }catch(e){} });
+  net.topic = t;
+}
+function netSend(o){
+  if(!net.role || !net.topic) return;
+  o.f = myId; o.i = ++seq; o.r = net.role === "host" ? "h" : "g";
+  rawSend(JSON.stringify(o));
+}
+function linkUp(){
+  net.open = true; net.lastSeen = Date.now(); net.status = "";
+  clearInterval(helloIv); clearTimeout(joinTO); clearInterval(pingIv);
+  pingIv = setInterval(function(){ netSend(pingMsg()); if(Date.now()-net.lastSeen > 15000) netDropped(); }, 2500);
+  renderLobby();
+}
+function onRaw(d){
+  if(!d || typeof d !== "object" || !net.role || typeof d.f !== "string" || d.f === myId) return;
+  var k = d.f+":"+d.i; if(seen[k]) return; seen[k] = 1; if(++seenN > 4000){ seen = {}; seenN = 0; }   // 두 서버로 온 같은 신호는 한 번만
+  if(d.r !== (net.role === "host" ? "g" : "h")) return;
+  if(!net.oppId){
+    if(d.t !== "hello") return;
+    net.oppId = d.f; linkUp();
+  }else if(d.f !== net.oppId) return;
+  if(d.t === "hello" && net.role === "host") netSend({t:"hello", name:nick});
+  onData(d);
+}
 function netClose(msg){
-  var c = conn, p = peer;
-  clearInterval(pingIv); conn = peer = null;
-  net.role = null; net.open = false; net.code = ""; net.oppName = ""; net.status = msg || "";
-  try{ if(c) c.close(); }catch(e){}
-  try{ if(p) p.destroy(); }catch(e){}
+  if(net.open) netSend({t:"bye"});
+  clearInterval(pingIv); clearInterval(helloIv); clearTimeout(joinTO);
+  setTopic("");
+  net.role = null; net.open = false; net.code = ""; net.oppId = ""; net.oppName = ""; net.status = msg || "";
   renderLobby();
 }
 function netDropped(){
   var inGame = S && S.pvp;
   netClose("상대와 연결이 끊겼어요. 방을 다시 만들어 주세요.");
   if(inGame) toTitle();
-}
-function wire(c){
-  conn = c;
-  c.on("open", function(){
-    if(conn !== c) return;
-    net.open = true; net.lastSeen = Date.now(); net.status = "";
-    netSend({t:"hello", name:nick});
-    clearInterval(pingIv);
-    pingIv = setInterval(function(){ netSend(pingMsg()); if(Date.now()-net.lastSeen > 12000) netDropped(); }, 3000);
-    renderLobby();
-  });
-  c.on("data", function(d){ if(conn === c) onData(d); });
-  c.on("close", function(){ if(conn === c) netDropped(); });
-  c.on("error", function(){ if(conn === c) netDropped(); });
 }
 function pingMsg(){
   // 방장은 현재 문제와 마지막 판정을 같이 보내서, 중간에 빠진 신호가 있어도 상대가 따라오게 한다
@@ -1004,43 +1037,29 @@ function guestRes(d){
     applyRes(d.w === 1 ? true : d.w === 0 ? false : null, num(d.dmg,0,40), String(d.kind),
              num(d.hp[1],-99,PLAYER_HP), num(d.hp[0],-99,PLAYER_HP), num(d.sp[1],0,SP_MAX), num(d.sp[0],0,SP_MAX), num(d.combo,0,999));
 }
-function noPeer(){
-  if(window.Peer) return false;
+function noRelay(){
+  if(window.mqtt) return false;
   net.status = "온라인 연결 도구를 불러오지 못했어요. 인터넷을 확인하고 새로고침해 주세요."; renderLobby(); return true;
 }
 function hostRoom(){
-  if(noPeer()) return;
-  netClose(); net.role = "host"; net.code = String(1000+Math.floor(Math.random()*9000)); net.status = "방을 만드는 중…"; renderLobby();
-  var p = peer = new window.Peer(PREFIX+net.code);
-  p.on("open", function(){ if(peer !== p) return; net.status = ""; renderLobby(); });
-  p.on("connection", function(c){
-    if(peer !== p) return;
-    if(conn && conn.open){ try{ c.close(); }catch(e){} return; }
-    wire(c);
-  });
-  p.on("disconnected", function(){ try{ if(peer === p && !p.destroyed) p.reconnect(); }catch(e){} });
-  p.on("error", function(e){
-    if(peer !== p) return;
-    if(e && e.type === "unavailable-id"){ hostRoom(); return; }
-    if(net.open) return;
-    netClose("방을 만들지 못했어요. 잠시 뒤 다시 눌러 주세요.");
-  });
+  if(noRelay()) return;
+  netClose(); mqInit();
+  net.role = "host"; net.code = String(1000+Math.floor(Math.random()*9000)); setTopic(TOPIC+net.code);
+  renderLobby();
 }
 function joinRoom(code){
-  if(noPeer()) return;
+  if(noRelay()) return;
   if(!/^\d{4}$/.test(code)){ net.status = "방 번호 네 자리를 입력해 주세요."; renderLobby(); return; }
-  netClose(); net.role = "guest"; net.code = code; net.status = "방을 찾는 중…"; renderLobby();
-  var p = peer = new window.Peer();
-  p.on("open", function(){
-    if(peer !== p) return;
-    wire(p.connect(PREFIX+code, {reliable:true, serialization:"json"}));
-    setTimeout(function(){ if(peer === p && !net.open) netClose("방에 연결하지 못했어요. 방 번호를 확인하거나, 와이파이/데이터를 바꿔서 다시 해 보세요."); }, 12000);
-  });
-  p.on("disconnected", function(){ try{ if(peer === p && !p.destroyed) p.reconnect(); }catch(e){} });
-  p.on("error", function(e){
-    if(peer !== p || net.open) return;
-    netClose(e && e.type === "peer-unavailable" ? "그 번호의 방이 없어요. 번호를 다시 확인해 주세요." : "연결하지 못했어요. 잠시 뒤 다시 해 보세요.");
-  });
+  netClose(); mqInit();
+  net.role = "guest"; net.code = code; setTopic(TOPIC+code);
+  renderLobby();
+  netSend({t:"hello", name:nick});
+  helloIv = setInterval(function(){ netSend({t:"hello", name:nick}); }, 1000);
+  joinTO = setTimeout(function(){
+    if(net.role === "guest" && !net.open)
+      netClose(mqUp() ? "그 번호의 방을 찾지 못했어요. 방장이 방을 만든 상태인지, 번호가 맞는지 확인해 주세요."
+                      : "서버에 연결하지 못했어요. 인터넷을 확인하고 다시 해 보세요.");
+  }, 15000);
 }
 function onData(d){
   if(!d || typeof d !== "object") return;
@@ -1060,13 +1079,14 @@ function onData(d){
         if(d.res) guestRes(d.res);
       }
       break;
+    case "bye": netDropped(); break;
     case "again": if(net.role === "host" && (!S || !S.pvp || S.over)) hostStart(); break;
   }
 }
 function renderLobby(){
   var live = !!net.role, t = "";
   $("lobby-idle").hidden = live; $("lobby-live").hidden = !live;
-  $("net-msg").textContent = net.status;
+  $("net-msg").textContent = net.status || (live && mq.length && !mqUp() ? "서버에 연결하는 중…" : "");
   if(live){
     if(net.role === "host") t = net.open ? (net.oppName||"친구")+" 입장! 단을 고르고 시작하세요." : "방 번호 "+net.code+" · 친구를 기다리는 중";
     else t = net.open ? (net.oppName ? net.oppName+"의 방 "+net.code+" 입장 완료!" : "방 "+net.code+" 입장 완료!")+" 방장이 시작하기를 기다려요." : "방 "+net.code+" 찾는 중…";
@@ -1285,7 +1305,7 @@ var hot = window.claude && window.claude.hot;
 if(hot && hot.snapshot) hot.snapshot(function(){ return {tables:settings.tables, mode:settings.mode}; });
 if(hot && hot.ready) hot.ready(boot); else boot((hot && hot.data) || {});
 if(window.__TEST) window.__t = {newGame:newGame, press:press, state:function(){ return S; }, answer:answer,
-  fakeNet:function(role, c){ net.role = role; conn = c; net.open = true; net.oppName = "상대"; }, onData:onData, hostStart:hostStart};
+  fakeNet:function(role, c){ net.role = role; net.topic = "t"; net.oppId = "x"; net.open = true; net.oppName = "상대"; rawSend = function(str){ c.send(JSON.parse(str)); }; }, onData:onData, hostStart:hostStart, hostRoom:hostRoom, joinRoom:joinRoom, net:function(){ return net; }};
 })();
 </script>
 </body>

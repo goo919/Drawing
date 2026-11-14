@@ -237,6 +237,7 @@ input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
         </div>
       </div>
       <div class="net-msg" id="net-msg" aria-live="polite"></div>
+      <div id="net-ver" style="font-size:13px;opacity:.7;text-align:center"></div>
     </div>
   </section>
 
@@ -1087,6 +1088,7 @@ function renderLobby(){
   var live = !!net.role, t = "";
   $("lobby-idle").hidden = live; $("lobby-live").hidden = !live;
   $("net-msg").textContent = net.status || (live && mq.length && !mqUp() ? "서버에 연결하는 중…" : "");
+  $("net-ver").textContent = "버전 3 · 중계 서버 "+mqUp()+"/"+BROKERS.length+" 연결됨";
   if(live){
     if(net.role === "host") t = net.open ? (net.oppName||"친구")+" 입장! 단을 고르고 시작하세요." : "방 번호 "+net.code+" · 친구를 기다리는 중";
     else t = net.open ? (net.oppName ? net.oppName+"의 방 "+net.code+" 입장 완료!" : "방 "+net.code+" 입장 완료!")+" 방장이 시작하기를 기다려요." : "방 "+net.code+" 찾는 중…";
@@ -1210,6 +1212,7 @@ function setTab(t){
   settings.tab = t;
   $("solo-box").hidden = t !== "solo"; $("online-box").hidden = t !== "online";
   $("tab-solo").setAttribute("aria-pressed", t === "solo"); $("tab-online").setAttribute("aria-pressed", t === "online");
+  if(t === "online"){ mqInit(); renderLobby(); }
   $("chips-label").textContent = t === "online" ? "대결할 단 (방장이 고른 단으로 나와요)" : "연습할 단";
   resize();
 }

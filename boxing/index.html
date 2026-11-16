@@ -92,7 +92,11 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
 /* ---------- title panel ---------- */
 #p-title{display:flex;flex-direction:column;gap:12px}
 #p-title > p{text-align:center;font-size:18px}
-.chip{padding:7px 0;width:64px;font-size:20px;text-align:center}
+.chip{padding:6px 0;width:52px;font-size:17px;text-align:center}
+#chips{gap:8px}
+.op{flex:1 1 70px;padding:8px 4px;font-size:18px;text-align:center}
+.lv{flex:1 1 150px;padding:8px 12px;font-size:17px;text-align:center}
+.op[aria-pressed="true"],.lv[aria-pressed="true"]{background:var(--blue);color:#fff}
 .chip[aria-pressed="true"],.mode[aria-pressed="true"]{background:var(--blue);color:#fff}
 .chip.all{width:auto;padding:7px 14px;background:transparent;color:var(--paper);box-shadow:none;border:2px dashed var(--paper)}
 .mode{padding:7px 14px;font-size:18px;text-align:left;flex:1 1 150px}
@@ -114,7 +118,7 @@ input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 #p-fight{display:grid;grid-template-columns:1fr 300px;gap:16px;align-items:center}
 .card{display:flex;flex-direction:column;gap:8px;text-align:center;min-width:0}
 .eq{
-  font-family:var(--font-display);font-size:clamp(46px,11vw,84px);line-height:1;letter-spacing:.03em;
+  font-family:var(--font-display);font-size:clamp(38px,10vw,84px);line-height:1;letter-spacing:.03em;
   font-variant-numeric:tabular-nums;display:flex;justify-content:center;align-items:center;gap:.22em;
 }
 .slot{
@@ -194,9 +198,20 @@ input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
       <button class="pad tab" id="tab-solo" aria-pressed="true">로봇과 대결</button>
       <button class="pad tab" id="tab-online" aria-pressed="false">친구와 온라인 대결</button>
     </div>
+    <div class="row" id="ops" style="gap:8px">
+      <button class="pad op" id="op-mul" data-op="mul" aria-pressed="true">× 곱셈</button>
+      <button class="pad op" id="op-add" data-op="add" aria-pressed="false">+ 덧셈</button>
+      <button class="pad op" id="op-sub" data-op="sub" aria-pressed="false">− 뺄셈</button>
+      <button class="pad op" id="op-div" data-op="div" aria-pressed="false">÷ 나눗셈</button>
+    </div>
     <div>
       <div class="label" id="chips-label">연습할 단</div>
       <div class="row" id="chips" style="margin-top:6px"></div>
+      <div class="row" id="levels" style="margin-top:6px" hidden>
+        <button class="pad lv" id="lv-1" data-l="1" aria-pressed="true"></button>
+        <button class="pad lv" id="lv-2" data-l="2" aria-pressed="false"></button>
+        <button class="pad lv" id="lv-3" data-l="3" aria-pressed="false"></button>
+      </div>
     </div>
     <div id="solo-box">
       <div>
@@ -244,7 +259,7 @@ input:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
   <!-- fight -->
   <section id="p-fight" hidden>
     <div class="card">
-      <div class="eq" aria-live="polite"><span id="eq-a">?</span><span>×</span><span id="eq-b">?</span><span>=</span><span class="slot" id="slot"></span></div>
+      <div class="eq" aria-live="polite"><span id="eq-a">?</span><span id="eq-op">×</span><span id="eq-b">?</span><span>=</span><span class="slot" id="slot"></span></div>
       <div class="gauge" id="gauge"><span id="gauge-label">로봇 펀치 충전</span><div><i id="gauge-bar"></i></div></div>
       <div class="msg" id="msg" aria-live="polite"></div>
     </div>
@@ -298,7 +313,7 @@ var PLAYER_HP = 100, HIT_TAKEN = 20, REST = 40, SP_MAX = 5;
 var GOOD = ["깔끔한 정타!","계산이 번개 같아요!","관중석이 들썩입니다!","로봇이 휘청거려요!","완벽한 타이밍!"];
 var BAD  = ["로봇의 반격!","아, 아깝습니다!","괜찮아요, 가드 올려요!","다음엔 맞힐 수 있어요!"];
 
-var settings = {tables:[2], mode:"normal"};
+var settings = {tables:[2], mode:"normal", op:"mul", lvl:1};
 var S = null, timers = [], muted = false;
 function later(fn, ms){ timers.push(setTimeout(fn, ms)); }
 function clearTimers(){ timers.forEach(clearTimeout); timers = []; }
@@ -746,7 +761,7 @@ function update(dt){
   if(crowdGain && AC){ try{ crowdGain.gain.setTargetAtTime(S ? .02+Math.min(1.2,exc)*.085 : .012, AC.currentTime, .12); }catch(e){} }
   // robot charge / question timer
   if(S && S.pvp){
-    if(S.q && !S.resolved) $("gauge-bar").style.transform = "scaleX("+Math.min(1,(performance.now()-S.qT0)/Q_TIME)+")";
+    if(S.q && !S.resolved) $("gauge-bar").style.transform = "scaleX("+Math.min(1,(performance.now()-S.qT0)/(Q_TIME*S.q.tm))+")";
   }else if(S && !S.locked && S.limit){
     charge = Math.min(1, (performance.now()-S.t0)/S.limit);
     $("gauge-bar").style.transform = "scaleX("+charge+")";
@@ -835,24 +850,57 @@ function startRound(){
   later(function(){ showBanner("FIGHT!", "#fff8e6", 700, 110); sfx.bell(2); exc = 1.1; }, 1000);
   later(nextQuestion, 1650);
 }
+var OPS = {mul:"×", add:"+", sub:"−", div:"÷"};
+function makeQ(op, a, b){
+  if(!OPS[op]) op = "mul";
+  if(op === "div" && b < 1) b = 1;
+  var ans = op === "mul" ? a*b : op === "add" ? a+b : op === "sub" ? a-b : Math.round(a/b);
+  // 큰 수 문제는 생각할 시간을 더 준다
+  var tm = op === "mul" ? (Math.max(a,b) >= 10 ? 1.8 : 1) : op === "div" ? (b >= 10 ? 1.8 : 1)
+         : (a >= 10 && b >= 10 ? 2.2 : (a >= 10 || b >= 10 ? 1.5 : 1));
+  var text = a+" "+OPS[op]+" "+b;
+  return {op:op, a:a, b:b, ans:ans, tm:tm, text:text, key:text};
+}
+function rnd(lo, hi){ return lo+Math.floor(Math.random()*(hi-lo+1)); }
+function missN(key){ return S.missed[key] ? S.missed[key].n : 0; }
+function miss(q){ var m = S.missed[q.key] || (S.missed[q.key] = {n:0, op:q.op, a:q.a, b:q.b, ans:q.ans}); m.n++; }
 function pickQuestion(){
-  var pool = [];
-  settings.tables.forEach(function(a){
-    for(var b=1;b<=9;b++){
-      var key = a+"×"+b; if(key === S.last) continue;
-      var w = 1+Math.min(3,(S.missed[key]||0))*3;      // 틀린 문제는 더 자주
-      for(var k=0;k<w;k++) pool.push([a,b]);
-    }
-  });
-  var p = pick(pool);
-  return {a:p[0], b:p[1], ans:p[0]*p[1], key:p[0]+"×"+p[1]};
+  var op = settings.op, q;
+  if(op === "mul" || op === "div"){
+    var pool = [];
+    settings.tables.forEach(function(a){
+      for(var b=1, top=a >= 10 ? 19 : 9; b<=top; b++){
+        var c = op === "mul" ? makeQ("mul", a, b) : makeQ("div", a*b, a);
+        if(c.key === S.last) continue;
+        for(var k=0, w=1+Math.min(3,missN(c.key))*3; k<w; k++) pool.push(c);   // 틀린 문제는 더 자주
+      }
+    });
+    return pick(pool);
+  }
+  var keys = Object.keys(S.missed).filter(function(k){ return k !== S.last; });
+  if(keys.length && Math.random() < .3){ var m = S.missed[pick(keys)]; return makeQ(m.op, m.a, m.b); }
+  for(var i=0;i<20;i++){
+    var a, b, l = settings.lvl;
+    if(op === "add"){ a = l === 1 ? rnd(1,9) : rnd(10,99); b = l === 3 ? rnd(10,99) : rnd(1,9); }
+    else if(l === 1){ b = rnd(1,9); a = b+rnd(1,9); }
+    else if(l === 2){ a = rnd(10,99); b = rnd(1,9); }
+    else { a = rnd(20,99); b = rnd(10,a-1); }
+    q = makeQ(op, a, b); if(q.key !== S.last) break;
+  }
+  return q;
+}
+function opLabel(){
+  if(settings.op === "add") return "덧셈";
+  if(settings.op === "sub") return "뺄셈";
+  if(settings.op === "div") return "나눗셈";
+  return settings.tables.length <= 4 ? settings.tables.slice().sort(function(a,b){ return a-b; }).join("·")+"단" : "곱셈";
 }
 function nextQuestion(){
   var q = S.q = pickQuestion(); S.last = q.key; S.typed = ""; charge = 0;
-  $("eq-a").textContent = q.a; $("eq-b").textContent = q.b; slotShow();
+  $("eq-a").textContent = q.a; $("eq-op").textContent = OPS[q.op]; $("eq-b").textContent = q.b; slotShow();
   $("gauge-bar").style.transform = "scaleX(0)";
   $("msg").textContent = S.sp >= SP_MAX ? "필살기 준비 완료! 맞히면 대폭발!" : "숫자를 누르고 펀치!";
-  S.limit = MODES[settings.mode]*ROUNDS[S.round].speed*1000;
+  S.limit = MODES[settings.mode]*ROUNDS[S.round].speed*1000*q.tm;
   S.t0 = performance.now(); S.locked = false;
 }
 function press(k){
@@ -861,7 +909,7 @@ function press(k){
   if(btn){ btn.classList.add("down"); setTimeout(function(){ btn.classList.remove("down"); }, 90); }
   if(k === "go"){ if(S.typed !== "") (S.pvp ? pvpAnswer : answer)(parseInt(S.typed, 10)); return; }
   if(k === "del") S.typed = S.typed.slice(0,-1);
-  else if(S.typed.length < 2) S.typed += k;
+  else if(S.typed.length < 3) S.typed += k;
   sfx.key(); slotShow();
 }
 function answer(val){
@@ -869,7 +917,7 @@ function answer(val){
   S.locked = true;
   var q = S.q, ok = val === q.ans, used = performance.now()-S.t0, slot = $("slot");
   S.total++; charge = 0; $("gauge-bar").style.transform = "scaleX(0)";
-  var eqText = q.a+" × "+q.b+" = "+q.ans;
+  var eqText = q.text+" = "+q.ans;
 
   if(ok){
     S.correct++; S.combo++; S.best = Math.max(S.best, S.combo);
@@ -892,7 +940,7 @@ function answer(val){
     }, hitAt);
     if(!dead) later(nextQuestion, kind === "super" ? 1500 : 1050);
   }else{
-    S.combo = 0; S.missed[q.key] = (S.missed[q.key]||0)+1;
+    S.combo = 0; miss(q);
     slot.textContent = q.ans; slot.className = "slot wrong";
     S.me -= HIT_TAKEN;
     var dead2 = S.me <= 0;
@@ -931,8 +979,8 @@ function finish(won){
   clearTimers(); timeScale = 1; confetti = won;
   $("res-title").textContent = won ? "구구단 챔피언!" : "다시 도전!";
   $("res-text").textContent = won
-    ? "로봇 셋을 모두 쓰러뜨렸어요. "+settings.tables.slice().sort().join("·")+"단 완전 정복!"
-    : (S.round+1)+"라운드에서 "+ROUNDS[S.round].name+"에게 졌어요. 아래 구구단을 한 번 더 보고 가요.";
+    ? "로봇 셋을 모두 쓰러뜨렸어요. "+opLabel()+" 완전 정복!"
+    : (S.round+1)+"라운드에서 "+ROUNDS[S.round].name+"에게 졌어요. 아래 문제를 한 번 더 보고 가요.";
   if(S.pvp){
     S.over = true;
     $("res-title").textContent = won ? "승리!" : "아쉬운 패배!";
@@ -943,11 +991,11 @@ function finish(won){
   $("st-correct").textContent = S.correct+"/"+S.total;
   $("st-rate").textContent = (S.total ? Math.round(S.correct/S.total*100) : 0)+"%";
   $("st-combo").textContent = S.best;
-  var keys = Object.keys(S.missed).sort(function(x,y){ return S.missed[y]-S.missed[x]; });
+  var keys = Object.keys(S.missed).sort(function(x,y){ return S.missed[y].n-S.missed[x].n; });
   $("review").innerHTML = keys.length
-    ? "<h3>다시 볼 구구단</h3><ul>"+keys.map(function(k){
-        var p = k.split("×");
-        return "<li>"+p[0]+" × "+p[1]+" = <b>"+(p[0]*p[1])+"</b>"+(S.missed[k] > 1 ? "<em>"+S.missed[k]+"번 틀림</em>" : "")+"</li>";
+    ? "<h3>다시 볼 문제</h3><ul>"+keys.map(function(k){
+        var m = S.missed[k], q = makeQ(m.op, num(m.a,0,999), num(m.b,0,999));
+        return "<li>"+q.text+" = <b>"+q.ans+"</b>"+(m.n > 1 ? "<em>"+m.n+"번 틀림</em>" : "")+"</li>";
       }).join("")+"</ul>"
     : "<p>틀린 문제가 하나도 없어요. 완벽해요!</p>";
   showPanel("result"); $("again").focus();
@@ -1028,7 +1076,7 @@ function pingMsg(){
   // 방장은 현재 문제와 마지막 판정을 같이 보내서, 중간에 빠진 신호가 있어도 상대가 따라오게 한다
   var m = {t:"ping"};
   if(net.role === "host" && S && S.pvp && !S.over){
-    if(S.q && !S.resolved) m.q = {n:S.n, a:S.q.a, b:S.q.b};
+    if(S.q && !S.resolved) m.q = {n:S.n, a:S.q.a, b:S.q.b, op:S.q.op};
     if(S.lastRes) m.res = S.lastRes;
   }
   return m;
@@ -1068,14 +1116,14 @@ function onData(d){
   switch(d.t){
     case "hello": net.oppName = cleanName(d.name); if(S && S.pvp) S.oppName = net.oppName; renderLobby(); break;
     case "start": if(net.role === "guest"){ if(Array.isArray(d.tables)) net.tables = d.tables.map(function(n){ return num(n,2,9); }); startPvp(); } break;
-    case "q": if(net.role === "guest" && S && S.pvp && !S.over) applyQ(num(d.n,1,99999), num(d.a,2,9), num(d.b,1,9)); break;
+    case "q": if(net.role === "guest" && S && S.pvp && !S.over) applyQ(num(d.n,1,99999), num(d.a,0,999), num(d.b,0,999), d.op); break;
     case "ans": if(net.role === "host" && S && S.pvp && d.n === S.n) hostResolve(1, num(d.ms,0,60000)); break;
     case "res": guestRes(d); break;
     case "ping":
       if(net.role === "guest"){
         if(d.q && typeof d.q === "object"){
           if(!S || !S.pvp || S.over) startPvp();
-          if(num(d.q.n,1,99999) > S.n) applyQ(num(d.q.n,1,99999), num(d.q.a,2,9), num(d.q.b,1,9));
+          if(num(d.q.n,1,99999) > S.n) applyQ(num(d.q.n,1,99999), num(d.q.a,0,999), num(d.q.b,0,999), d.q.op);
         }
         if(d.res) guestRes(d.res);
       }
@@ -1088,7 +1136,7 @@ function renderLobby(){
   var live = !!net.role, t = "";
   $("lobby-idle").hidden = live; $("lobby-live").hidden = !live;
   $("net-msg").textContent = net.status || (live && mq.length && !mqUp() ? "서버에 연결하는 중…" : "");
-  $("net-ver").textContent = "버전 3 · 중계 서버 "+mqUp()+"/"+BROKERS.length+" 연결됨";
+  $("net-ver").textContent = "버전 4 · 중계 서버 "+mqUp()+"/"+BROKERS.length+" 연결됨";
   if(live){
     if(net.role === "host") t = net.open ? (net.oppName||"친구")+" 입장! 단을 고르고 시작하세요." : "방 번호 "+net.code+" · 친구를 기다리는 중";
     else t = net.open ? (net.oppName ? net.oppName+"의 방 "+net.code+" 입장 완료!" : "방 "+net.code+" 입장 완료!")+" 방장이 시작하기를 기다려요." : "방 "+net.code+" 찾는 중…";
@@ -1127,12 +1175,12 @@ function startPvp(){
 function hostNext(){
   if(!S || !S.pvp || S.over || net.role !== "host") return;
   var q = pickQuestion(), n = S.n+1; S.last = q.key;
-  netSend({t:"q", n:n, a:q.a, b:q.b});
-  applyQ(n, q.a, q.b);
-  S.hostTO = setTimeout(function(){ hostResolve(-1, 0); }, Q_TIME); timers.push(S.hostTO);
+  netSend({t:"q", n:n, a:q.a, b:q.b, op:q.op});
+  applyQ(n, q.a, q.b, q.op);
+  S.hostTO = setTimeout(function(){ hostResolve(-1, 0); }, Q_TIME*q.tm); timers.push(S.hostTO);
 }
-function applyQ(n, a, b){
-  S.n = n; S.q = {a:a, b:b, ans:a*b, key:a+"×"+b}; S.typed = ""; S.resolved = false; S.locked = true; S.qT0 = performance.now();
+function applyQ(n, a, b, op){
+  S.n = n; S.q = makeQ(String(op), a, b); $("eq-op").textContent = OPS[S.q.op]; S.typed = ""; S.resolved = false; S.locked = true; S.qT0 = performance.now();
   $("round-no").textContent = n; $("eq-a").textContent = a; $("eq-b").textContent = b;
   $("slot").textContent = ""; $("slot").className = "slot"; $("gauge-bar").style.transform = "scaleX(0)";
   function unlock(){
@@ -1156,7 +1204,7 @@ function pvpAnswer(val){
       netSend({t:"ans", n:n, ms:Math.round(ms)}); later(resend, 1000);
     })();
   }else{
-    S.missed[q.key] = (S.missed[q.key]||0)+1;
+    miss(q);
     $("slot").className = "slot wrong"; $("msg").textContent = "앗, "+val+"은(는) 아니에요. 다시!";
     tone(200,.2,"sawtooth",0,.08,110);
     later(function(){ if(S && S.pvp && S.n === n && !S.resolved){ S.typed = ""; S.locked = false; slotShow(); } }, 900);
@@ -1168,7 +1216,7 @@ function hostResolve(w, ms){
   var hp = [S.me, S.cpu], sp = [S.sp, S.oppSp], dmg = 0, kind = "jab", combo = 0;
   if(w >= 0){
     S.streak[w]++; S.streak[1-w] = 0; combo = S.streak[w]; dmg = 10;
-    if(ms < 3000) dmg += 4;
+    if(ms < 3000*S.q.tm) dmg += 4;
     if(combo >= 3){ kind = "upper"; dmg += 4; }
     if(sp[w] >= SP_MAX){ kind = "super"; dmg = 30; sp[w] = 0; } else sp[w]++;
     hp[1-w] -= dmg;
@@ -1181,7 +1229,7 @@ function hostResolve(w, ms){
 function applyRes(iWon, dmg, kind, myHp, oppHp, mySp, oppSp, combo){
   if(!S || !S.pvp || S.resolved) return;
   S.resolved = true; S.locked = true; S.total++;
-  var q = S.q, eqText = q.a+" × "+q.b+" = "+q.ans, slot = $("slot");
+  var q = S.q, eqText = q.text+" = "+q.ans, slot = $("slot");
   if(kind !== "upper" && kind !== "super") kind = "jab";
   slot.textContent = q.ans; $("gauge-bar").style.transform = "scaleX(0)";
   if(iWon === null){
@@ -1213,7 +1261,7 @@ function setTab(t){
   $("solo-box").hidden = t !== "solo"; $("online-box").hidden = t !== "online";
   $("tab-solo").setAttribute("aria-pressed", t === "solo"); $("tab-online").setAttribute("aria-pressed", t === "online");
   if(t === "online"){ mqInit(); renderLobby(); }
-  $("chips-label").textContent = t === "online" ? "대결할 단 (방장이 고른 단으로 나와요)" : "연습할 단";
+  syncTitle();
   resize();
 }
 $("tab-solo").addEventListener("click", function(){ setTab("solo"); });
@@ -1242,28 +1290,46 @@ $("net-copy").addEventListener("click", function(){
 
 /* ----- title controls ----- */
 function buildChips(){
-  var box = $("chips"); box.innerHTML = "";
-  for(var n=2;n<=9;n++){
-    var b = document.createElement("button");
+  var box = $("chips"), b; box.innerHTML = "";
+  for(var n=2;n<=19;n++){
+    b = document.createElement("button");
     b.className = "pad chip"; b.id = "chip-"+n; b.dataset.n = n; b.textContent = n+"단";
     box.appendChild(b);
   }
-  var all = document.createElement("button");
-  all.className = "chip all"; all.id = "chip-all"; box.appendChild(all);
+  [[9,"2~9단 전부"],[19,"2~19단 전부"]].forEach(function(r){
+    b = document.createElement("button");
+    b.className = "chip all"; b.id = "chip-r"+r[0]; b.dataset.r = r[0]; b.textContent = r[1]; box.appendChild(b);
+  });
 }
 function syncTitle(){
-  for(var n=2;n<=9;n++) $("chip-"+n).setAttribute("aria-pressed", settings.tables.indexOf(n) >= 0);
+  var op = settings.op, byTable = op === "mul" || op === "div", sym = OPS[op], n;
+  for(n=2;n<=19;n++) $("chip-"+n).setAttribute("aria-pressed", settings.tables.indexOf(n) >= 0);
   ["practice","normal","champ"].forEach(function(m){ $("mode-"+m).setAttribute("aria-pressed", m === settings.mode); });
-  $("chip-all").textContent = settings.tables.length === 8 ? "2단만 남기기" : "전부 고르기";
+  ["mul","add","sub","div"].forEach(function(o){ $("op-"+o).setAttribute("aria-pressed", o === op); });
+  $("chips").hidden = !byTable; $("levels").hidden = byTable;
+  var names = op === "sub" ? ["18까지 "+sym+" 한 자리","두 자리 "+sym+" 한 자리","두 자리 "+sym+" 두 자리"]
+                           : ["한 자리 "+sym+" 한 자리","두 자리 "+sym+" 한 자리","두 자리 "+sym+" 두 자리"];
+  for(n=1;n<=3;n++){ $("lv-"+n).textContent = names[n-1]; $("lv-"+n).setAttribute("aria-pressed", n === settings.lvl); }
+  $("chips-label").textContent = (op === "mul" ? "연습할 단" : op === "div" ? "나누는 수 (단)" : "난이도")
+    + (settings.tab === "online" ? " · 방장이 고른 대로 나와요" : "");
+  resize();
 }
 $("chips").addEventListener("click", function(e){
   var b = e.target.closest("button"); if(!b) return;
-  if(b.id === "chip-all") settings.tables = settings.tables.length === 8 ? [2] : [2,3,4,5,6,7,8,9];
+  if(b.dataset.r){ settings.tables = []; for(var k=2;k<=+b.dataset.r;k++) settings.tables.push(k); }
   else{
     var n = +b.dataset.n, i = settings.tables.indexOf(n);
     if(i >= 0){ if(settings.tables.length > 1) settings.tables.splice(i,1); } else settings.tables.push(n);
   }
   syncTitle();
+});
+$("ops").addEventListener("click", function(e){
+  var b = e.target.closest("button"); if(!b || !OPS[b.dataset.op]) return;
+  settings.op = b.dataset.op; syncTitle();
+});
+$("levels").addEventListener("click", function(e){
+  var b = e.target.closest("button"); if(!b) return;
+  settings.lvl = num(b.dataset.l, 1, 3); syncTitle();
 });
 $("modes").addEventListener("click", function(e){
   var b = e.target.closest("button"); if(!b) return;
@@ -1292,7 +1358,9 @@ document.addEventListener("keydown", function(e){
 
 /* ----- boot ----- */
 function boot(saved){
-  if(saved && Array.isArray(saved.tables)) settings.tables = saved.tables.filter(function(n){ return n >= 2 && n <= 9; });
+  if(saved && Array.isArray(saved.tables)) settings.tables = saved.tables.filter(function(n){ return n >= 2 && n <= 19; });
+  if(saved && OPS[saved.op]) settings.op = saved.op;
+  if(saved && saved.lvl >= 1 && saved.lvl <= 3) settings.lvl = Math.round(saved.lvl);
   if(!settings.tables.length) settings.tables = [2];
   if(saved && Object.prototype.hasOwnProperty.call(MODES, saved.mode)) settings.mode = saved.mode;
   buildChips(); syncTitle(); showPanel("title");
@@ -1305,10 +1373,10 @@ function boot(saved){
   lastNow = performance.now(); requestAnimationFrame(frame);
 }
 var hot = window.claude && window.claude.hot;
-if(hot && hot.snapshot) hot.snapshot(function(){ return {tables:settings.tables, mode:settings.mode}; });
+if(hot && hot.snapshot) hot.snapshot(function(){ return {tables:settings.tables, mode:settings.mode, op:settings.op, lvl:settings.lvl}; });
 if(hot && hot.ready) hot.ready(boot); else boot((hot && hot.data) || {});
 if(window.__TEST) window.__t = {newGame:newGame, press:press, state:function(){ return S; }, answer:answer,
-  fakeNet:function(role, c){ net.role = role; net.topic = "t"; net.oppId = "x"; net.open = true; net.oppName = "상대"; rawSend = function(str){ c.send(JSON.parse(str)); }; }, onData:onData, hostStart:hostStart, hostRoom:hostRoom, joinRoom:joinRoom, net:function(){ return net; }};
+  fakeNet:function(role, c){ net.role = role; net.topic = "t"; net.oppId = "x"; net.open = true; net.oppName = "상대"; rawSend = function(str){ c.send(JSON.parse(str)); }; }, onData:onData, hostStart:hostStart, hostRoom:hostRoom, joinRoom:joinRoom, set:function(o){ for(var k in o) settings[k] = o[k]; }, net:function(){ return net; }};
 })();
 </script>
 </body>
